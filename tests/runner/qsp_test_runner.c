@@ -471,6 +471,10 @@ static struct
     int ClockReported; /* the time at the previous call of the callback */
     char **MsgWatches; /* variables read while the MSG callback runs */
     int MsgWatchesCount;
+    char **MsgEvents; /* incoming events tried while the MSG callback runs */
+    int MsgEventsCount;
+    char **QueuedEvents; /* incoming events queued by the host functions */
+    int QueuedEventsCount;
     int IsMsgStateWatched; /* the MSG callback records the current location & the execution state */
     int IsMsgCodeWatched; /* the MSG callback records the executing code */
     int CalcBufferSize; /* the buffer of QSPCalculateStrExpression, set by @calc-buffer */
@@ -756,9 +760,12 @@ static void readVariable(StrBuf *sb, const char *name)
     readItem(sb, name, 0, 0);
 }
 
+static int runEvent(const char *spec, QSP_BOOL toRefreshUI, QSP_BOOL *isOk);
+
 static void cbMsg(QSPString str)
 {
     int i;
+    QSP_BOOL isOk;
     eventWithText("msg", str, 0);
     for (i = 0; i < T.MsgWatchesCount; ++i)
     {
@@ -767,6 +774,12 @@ static void cbMsg(QSPString str)
         readVariable(&sb, T.MsgWatches[i]);
         addEvent(sbStr(&sb));
         free(sb.Data);
+    }
+    for (i = 0; i < T.MsgEventsCount; ++i)
+    {
+        /* The callbacks can't run the incoming events */
+        if (runEvent(T.MsgEvents[i], QSP_FALSE, &isOk))
+            addEvent(isOk ? "msg-event 1" : "msg-event 0");
     }
     if (T.IsMsgStateWatched)
     {
@@ -1444,6 +1457,8 @@ static void resetEngine(void)
     freeStrings(&T.InputReplies, &T.InputRepliesCount);
     freeStrings(&T.VersionReplies, &T.VersionRepliesCount);
     freeStrings(&T.MsgWatches, &T.MsgWatchesCount);
+    freeStrings(&T.MsgEvents, &T.MsgEventsCount);
+    freeStrings(&T.QueuedEvents, &T.QueuedEventsCount);
     T.IsMsgStateWatched = 0;
     T.IsMsgCodeWatched = 0;
     T.CalcBufferSize = 0;
@@ -2060,6 +2075,51 @@ static void freeValue(QSPVariant *v)
     memset(v, 0, sizeof(QSPVariant));
 }
 
+/* Incoming event "LOC [ARGS]", the arguments are literals separated with commas; 0 if it can't be parsed */
+static int runEvent(const char *spec, QSP_BOOL toRefreshUI, QSP_BOOL *isOk)
+{
+    QSPVariant args[32]; /* more than the engine takes */
+    int i, count = 0, isParsed = 1;
+    const char *s;
+    char *loc = takeWord(skipSpaces(spec), &s);
+    QSP_CHAR *qLoc;
+    if (!*loc)
+    {
+        fail("expected 'LOCATION [ARGS]'");
+        free(loc);
+        return 0;
+    }
+    while (*s)
+    {
+        if (count == (int)(sizeof(args) / sizeof(args[0])) || !parseValue(&s, args + count))
+        {
+            if (count < (int)(sizeof(args) / sizeof(args[0]))) freeValue(args + count);
+            isParsed = 0;
+            break;
+        }
+        ++count;
+        s = skipSpaces(s);
+        if (*s == ',')
+            s = skipSpaces(s + 1);
+        else if (*s)
+        {
+            isParsed = 0;
+            break;
+        }
+    }
+    if (isParsed)
+    {
+        qLoc = toQsp(loc);
+        *isOk = QSPExecLocationCodeWithArgs(QSPStringFromC(qLoc), (count ? args : 0), count, toRefreshUI);
+        free(qLoc);
+    }
+    else
+        fail("incorrect arguments of the event '%s'", spec);
+    for (i = 0; i < count; ++i) freeValue(args + i);
+    free(loc);
+    return isParsed;
+}
+
 /* The host gets the values as numbers, strings & tuples only */
 static int isHostValue(const QSPVariant *v)
 {
@@ -2206,6 +2266,19 @@ static QSP_BOOL callHost(int funcIndex, QSPVariant *args, int count, QSPVariant 
             addEvent(sbStr(&sb));
             free(qName);
             free(qVersion);
+        }
+        else if ((value = command(reply, "event")))
+        {
+            /* The incoming events are refused inside the call */
+            QSP_BOOL isEventOk;
+            if (runEvent(value, QSP_FALSE, &isEventOk))
+                addEvent(isEventOk ? "host-event 1" : "host-event 0");
+        }
+        else if ((value = command(reply, "queue")))
+        {
+            /* The host runs the event later, @run-queued */
+            T.QueuedEvents = xrealloc(T.QueuedEvents, (T.QueuedEventsCount + 1) * sizeof(char *));
+            T.QueuedEvents[T.QueuedEventsCount++] = xstrdup(value);
         }
         else if (!command(reply, "ok"))
             fail("unknown reply '%s'", reply);
@@ -2605,6 +2678,48 @@ static void runCommand(const char *line, char **block, int blockCount)
             checkNoPendingError();
             ensureGameLoaded();
             QSPRemoveIncludedGameWorld();
+        }
+    }
+    else if ((arg = command(line, "@run-args")) || (arg = command(line, "@run-queued")))
+    {
+        /* Incoming events: a failure without an error of the engine is a refusal */
+        QSP_BOOL isOk;
+        char **events;
+        int j, count = 0;
+        if (!strncmp(line, "@run-queued", 11))
+        {
+            /* Stops at the first error, the rest is dropped */
+            events = T.QueuedEvents;
+            count = T.QueuedEventsCount;
+            T.QueuedEvents = 0;
+            T.QueuedEventsCount = 0;
+        }
+        else
+        {
+            events = xmalloc(sizeof(char *));
+            events[count++] = xstrdup(arg);
+        }
+        checkNoPendingError();
+        for (j = 0; j < count && !T.IsFailed && !T.PendingError; ++j)
+        {
+            ensureGameLoaded();
+            execSilently(""); /* resets the last error */
+            if (!runEvent(events[j], QSP_TRUE, &isOk)) break;
+            if (!isOk && !QSPGetLastErrorData().ErrorNum)
+                addEvent("event_refused");
+            else
+                afterCall(isOk);
+        }
+        freeStrings(&events, &count);
+    }
+    else if ((arg = command(line, "@msg-event")))
+    {
+        if (!*arg)
+            fail("expected '@msg-event LOCATION [ARGS]'");
+        else
+        {
+            T.MsgEvents = xrealloc(T.MsgEvents, (T.MsgEventsCount + 1) * sizeof(char *));
+            T.MsgEvents[T.MsgEventsCount++] = xstrdup(arg);
         }
     }
     else if ((arg = command(line, "@watch-msg")))

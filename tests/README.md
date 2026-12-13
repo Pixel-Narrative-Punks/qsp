@@ -124,6 +124,19 @@ without a result. The replies (`@reply host NAME REPLY`):
 | `exec CODE` | tries `QSPExecString` from the call, records `host-exec 0/1` |
 | `register NAME` | tries `QSPRegisterProfile(NAME, '1.0.0')` from the call, records `host-register 0/1` |
 | `read NAME` | reads a variable from the call, records `read NAME => VALUE` |
+| `event LOC [ARGS]` | tries `QSPExecLocationCodeWithArgs` from the call, records `host-event 0/1` |
+| `queue LOC [ARGS]` | queues the incoming event, `@run-queued` runs it after the call |
+
+### Incoming events
+
+| Command | Meaning |
+|---|---|
+| `@run-args LOC [ARGS]` | `QSPExecLocationCodeWithArgs`, `ARGS` are QSP literals without field names separated with `,` |
+| `@run-queued` | runs the events queued by the `queue` replies in order, stops at the first error |
+| `@msg-event LOC [ARGS]` | every `MSG` callback tries the event and records `msg-event 0/1` |
+
+A call refused without an error of the engine (inside a callback, more than
+20 arguments) is recorded as the event `event_refused`.
 
 ### Checks
 
