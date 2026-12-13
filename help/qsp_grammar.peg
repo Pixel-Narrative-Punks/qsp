@@ -150,6 +150,7 @@ QSP {
     /* ====================
        USER CALLS
        ====================
+       A name registered by the host calls the host function or statement instead of the location
     */
 
     userCallStatement          = userCallStatementEmptyArgs | userCallStatementWithArgs | userCallStatementNoArgs
@@ -561,4 +562,7 @@ QSP {
                             | "rgb"
                             | "msecscount"
                             | "qspver"
+                            | "hostfunc"
+                            | "hostprofmin"
+                            | "hostprof"
 }
