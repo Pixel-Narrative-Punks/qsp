@@ -169,6 +169,10 @@
         QSP_OP_ISPLAY,
         QSP_OP_MSECSCOUNT,
         QSP_OP_QSPVER,
+        QSP_OP_HOSTFUNC, /* call of a host function */
+        QSP_OP_HOSTFUNCEXISTS,
+        QSP_OP_HOSTPROF,
+        QSP_OP_HOSTPROFMIN,
 
         QSP_OP_LASTOPERATION
     };

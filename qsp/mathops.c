@@ -12,6 +12,7 @@
 #include "common.h"
 #include "errors.h"
 #include "game.h"
+#include "hostfuncs.h"
 #include "locations.h"
 #include "memory.h"
 #include "objects.h"
@@ -44,6 +45,9 @@ INLINE QSP_BOOL qspStoreValue(QSPMathExp *expression, QSPVariant v, unsigned sho
 INLINE QSPMathCompiledOp *qspAppendOperationToCompiled(QSPMathExp *expression, QSP_TINYINT opCode, QSP_TINYINT argsCount, QSP_TINYINT varType);
 INLINE QSPMathCompiledOp *qspAppendValueToCompiled(QSPMathExp *expression, QSP_TINYINT opCode, QSPVariant v);
 INLINE QSPMathCompiledOp *qspAppendVarItemToCompiled(QSPMathExp *expression, QSP_TINYINT opCode, int nameIndex, QSP_TINYINT varType);
+INLINE QSP_TINYINT qspGetCallMinArgs(QSPMathLevel *level);
+INLINE QSP_TINYINT qspGetCallMaxArgs(QSPMathLevel *level);
+INLINE QSPMathCompiledOp *qspAppendLevelToCompiled(QSPMathExp *expression, QSPMathLevel *level);
 INLINE QSP_BOOL qspStartFormatPart(QSPMathExp *expression, QSP_TINYINT *partsCount);
 INLINE QSP_BOOL qspAppendFormatText(QSPMathExp *expression, QSP_TINYINT *partsCount, QSPString text);
 INLINE QSP_BOOL qspAppendFormatToCompiled(QSPMathExp *expression, QSPString text);
@@ -258,6 +262,11 @@ void qspInitMath(void)
     qspAddOperation(QSP_OP_MSECSCOUNT, 30, 0, QSP_TYPE_NUM, 0, 0);
     qspAddOperation(QSP_OP_QSPVER, 30, qspFunctionQspVer, QSP_TYPE_STR, 0, 1, QSP_TYPE_STR);
 
+    qspAddOperation(QSP_OP_HOSTFUNC, 30, 0, QSP_TYPE_UNDEF, 0, QSP_HOSTMAXARGS, QSP_TYPE_UNDEF, QSP_TYPE_TERM);
+    qspAddOperation(QSP_OP_HOSTFUNCEXISTS, 30, qspFunctionHostFunc, QSP_TYPE_BOOL, 1, 1, QSP_TYPE_STR);
+    qspAddOperation(QSP_OP_HOSTPROF, 30, qspFunctionHostProfile, QSP_TYPE_STR, 1, 1, QSP_TYPE_STR);
+    qspAddOperation(QSP_OP_HOSTPROFMIN, 30, qspFunctionHostProfileMin, QSP_TYPE_BOOL, 2, 2, QSP_TYPE_STR, QSP_TYPE_STR);
+
     /* Names */
     qspAddOpName(QSP_OP_CLOSEROUNDBRACKET, QSP_RRBRACK, 1, QSP_FALSE);
     qspAddOpName(QSP_OP_CLOSESQUAREBRACKET, QSP_RSBRACK, 1, QSP_FALSE);
@@ -338,6 +347,9 @@ void qspInitMath(void)
     qspAddOpName(QSP_OP_ISPLAY, QSP_FMT("ISPLAY"), 1, QSP_TRUE);
     qspAddOpName(QSP_OP_MSECSCOUNT, QSP_FMT("MSECSCOUNT"), 1, QSP_TRUE);
     qspAddOpName(QSP_OP_QSPVER, QSP_FMT("QSPVER"), 1, QSP_TRUE);
+    qspAddOpName(QSP_OP_HOSTFUNCEXISTS, QSP_FMT("HOSTFUNC"), 1, QSP_TRUE);
+    qspAddOpName(QSP_OP_HOSTPROF, QSP_FMT("HOSTPROF"), 1, QSP_TRUE);
+    qspAddOpName(QSP_OP_HOSTPROFMIN, QSP_FMT("HOSTPROFMIN"), 1, QSP_TRUE);
 
     for (i = 0; i < QSP_MATHOPSLEVELS; ++i)
         qsort(qspOpsNames[i], qspOpsNamesCounts[i], sizeof(QSPMathOpName), qspMathOpsCompare);
@@ -500,6 +512,35 @@ INLINE QSPMathCompiledOp *qspAppendVarItemToCompiled(QSPMathExp *expression, QSP
     QSPMathCompiledOp *compiledOp = qspAppendOperationToCompiled(expression, opCode, qspOps[opCode].MinArgsCount, varType);
     if (!compiledOp) return 0;
     compiledOp->NameIndex = nameIndex;
+    return compiledOp;
+}
+
+INLINE QSP_TINYINT qspGetCallMinArgs(QSPMathLevel *level)
+{
+    if (level->OpCode == QSP_OP_HOSTFUNC)
+    {
+        /* A statement of the host fails at runtime with any arguments */
+        QSPHostFunc *func = qspHostFuncs + level->NameIndex;
+        return (func->IsStatement ? 0 : func->MinArgsCount);
+    }
+    return qspOps[level->OpCode].MinArgsCount;
+}
+
+INLINE QSP_TINYINT qspGetCallMaxArgs(QSPMathLevel *level)
+{
+    if (level->OpCode == QSP_OP_HOSTFUNC)
+    {
+        QSPHostFunc *func = qspHostFuncs + level->NameIndex;
+        return (func->IsStatement ? QSP_HOSTMAXARGS : func->MaxArgsCount);
+    }
+    return qspOps[level->OpCode].MaxArgsCount;
+}
+
+INLINE QSPMathCompiledOp *qspAppendLevelToCompiled(QSPMathExp *expression, QSPMathLevel *level)
+{
+    QSPMathCompiledOp *compiledOp = qspAppendOperationToCompiled(expression, level->OpCode, level->ArgsCount, level->VarType);
+    if (!compiledOp) return 0;
+    if (level->OpCode == QSP_OP_HOSTFUNC) compiledOp->NameIndex = level->NameIndex; /* index of the host function */
     return compiledOp;
 }
 
@@ -711,7 +752,7 @@ INLINE QSP_BOOL qspAppendExpressionToCompiled(QSPMathExp *expression, QSPString 
             if (qspErrorNum) break;
             while (qspOps[opCode].Priority <= qspOps[levels[opSp].OpCode].Priority && qspOps[levels[opSp].OpCode].Priority != 127)
             {
-                if (!qspAppendOperationToCompiled(expression, levels[opSp].OpCode, levels[opSp].ArgsCount, levels[opSp].VarType)) break;
+                if (!qspAppendLevelToCompiled(expression, levels + opSp)) break;
                 --opSp; /* it's always positive */
             }
             if (qspErrorNum) break;
@@ -747,13 +788,13 @@ INLINE QSP_BOOL qspAppendExpressionToCompiled(QSPMathExp *expression, QSPString 
                 if (opCode >= QSP_OP_FIRSTFUNCTION)
                 {
                     ++levels[opSp].ArgsCount;
-                    if (levels[opSp].ArgsCount < qspOps[opCode].MinArgsCount || levels[opSp].ArgsCount > qspOps[opCode].MaxArgsCount)
+                    if (levels[opSp].ArgsCount < qspGetCallMinArgs(levels + opSp) || levels[opSp].ArgsCount > qspGetCallMaxArgs(levels + opSp))
                     {
                         qspSetError(QSP_ERR_ARGSCOUNT);
                         break;
                     }
                     /* Brackets complete the call, a field after them reads its result */
-                    if (!qspAppendOperationToCompiled(expression, opCode, levels[opSp].ArgsCount, levels[opSp].VarType)) break;
+                    if (!qspAppendLevelToCompiled(expression, levels + opSp)) break;
                     --opSp;
                 }
                 else
@@ -776,7 +817,7 @@ INLINE QSP_BOOL qspAppendExpressionToCompiled(QSPMathExp *expression, QSPString 
             case QSP_OP_COMMA:
                 if (levels[opSp].OpCode == QSP_OP_OPENROUNDBRACKET && levels[opSp - 1].OpCode >= QSP_OP_FIRSTFUNCTION)
                 {
-                    if (++levels[opSp - 1].ArgsCount > qspOps[levels[opSp - 1].OpCode].MaxArgsCount)
+                    if (++levels[opSp - 1].ArgsCount > qspGetCallMaxArgs(levels + opSp - 1))
                     {
                         qspSetError(QSP_ERR_ARGSCOUNT);
                         break;
@@ -881,13 +922,13 @@ INLINE QSP_BOOL qspAppendExpressionToCompiled(QSPMathExp *expression, QSPString 
                 opCode = levels[--opSp].OpCode;
                 if (opCode >= QSP_OP_FIRSTFUNCTION)
                 {
-                    if (levels[opSp].ArgsCount < qspOps[opCode].MinArgsCount)
+                    if (levels[opSp].ArgsCount < qspGetCallMinArgs(levels + opSp))
                     {
                         qspSetError(QSP_ERR_ARGSCOUNT);
                         break;
                     }
                     /* Brackets complete the call */
-                    if (!qspAppendOperationToCompiled(expression, opCode, levels[opSp].ArgsCount, levels[opSp].VarType)) break;
+                    if (!qspAppendLevelToCompiled(expression, levels + opSp)) break;
                     --opSp;
                 }
                 else
@@ -914,6 +955,7 @@ INLINE QSP_BOOL qspAppendExpressionToCompiled(QSPMathExp *expression, QSPString 
             }
             else if (qspParseChar(&s, QSP_USERFUNC_CHAR)) /* a user function call */
             {
+                QSPMathLevel call;
                 qspSkipSpaces(&s);
                 name = qspParseToDelim(&s, QSP_CHAR_DELIM);
                 if (qspIsEmpty(name))
@@ -922,26 +964,45 @@ INLINE QSP_BOOL qspAppendExpressionToCompiled(QSPMathExp *expression, QSPString 
                     break;
                 }
                 qspSkipSpaces(&s);
-                /* Add the loc name */
-                if (!qspGetLocNameIndex(name, QSP_TRUE, &nameIndex)) break;
-                v = qspLocRefVariant(nameIndex);
-                if (!qspAppendValueToCompiled(expression, QSP_OP_VALUE, v))
+                call.VarType = QSP_TYPE_UNDEF;
+                call.NameIndex = qspFindHostFunc(name);
+                if (call.NameIndex >= 0)
                 {
-                    qspFreeVariant(&v);
-                    break;
+                    /* The host goes before the locations */
+                    call.OpCode = QSP_OP_HOSTFUNC;
+                    call.ArgsCount = 0;
+                }
+                else
+                {
+                    /* Add the loc name */
+                    if (!qspGetLocNameIndex(name, QSP_TRUE, &nameIndex)) break;
+                    v = qspLocRefVariant(nameIndex);
+                    if (!qspAppendValueToCompiled(expression, QSP_OP_VALUE, v))
+                    {
+                        qspFreeVariant(&v);
+                        break;
+                    }
+                    call.OpCode = QSP_OP_FUNC;
+                    call.ArgsCount = 1; /* added the function name already */
                 }
                 /* Add a function call */
                 if (qspParseChar(&s, QSP_LRBRACK_CHAR))
                 {
-                    level = qspPushOperationToStack(levels, &opSp, QSP_OP_FUNC, QSP_TYPE_UNDEF);
+                    level = qspPushOperationToStack(levels, &opSp, call.OpCode, call.VarType);
                     if (!level) break;
-                    ++level->ArgsCount; /* added the function name already */
+                    level->ArgsCount = call.ArgsCount;
+                    level->NameIndex = call.NameIndex;
                     if (!qspPushOperationToStack(levels, &opSp, QSP_OP_OPENROUNDBRACKET, QSP_TYPE_UNDEF)) break;
                 }
                 else
                 {
                     /* The call without arguments is complete */
-                    if (!qspAppendOperationToCompiled(expression, QSP_OP_FUNC, 1, QSP_TYPE_UNDEF)) break;
+                    if (call.ArgsCount < qspGetCallMinArgs(&call))
+                    {
+                        qspSetError(QSP_ERR_ARGSCOUNT);
+                        break;
+                    }
+                    if (!qspAppendLevelToCompiled(expression, &call)) break;
                     waitForOperator = QSP_TRUE;
                 }
             }
@@ -1727,6 +1788,9 @@ QSP_BOOL qspCalculateValue(QSPMathExp *expression, int itemIndex, QSPVariant *re
         break;
     case QSP_OP_CUROBJS:
         qspGetAllObjectsAsCode(&QSP_PSTR(res));
+        break;
+    case QSP_OP_HOSTFUNC:
+        qspExecHostFunction(item->NameIndex, (argsCount ? args : 0), argsCount, res);
         break;
     /* External functions -------------------------------------------------------------- */
     default:

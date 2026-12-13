@@ -7,6 +7,7 @@
 
 #include "codetools.h"
 #include "errors.h"
+#include "hostfuncs.h"
 #include "locations.h"
 #include "statements.h"
 #include "text.h"
@@ -22,13 +23,14 @@ INLINE QSP_BOOL qspInitArg(QSPCachedArg *arg, QSPString s, QSP_TINYINT type);
 INLINE QSP_BOOL qspInitStatData(QSPCachedStat *stat, QSPString s, QSPString lineStr);
 INLINE QSP_BOOL qspNewAssignment(QSP_TINYINT statCode, QSPString s, QSP_TINYINT *errorCode, QSPCachedAssignment **res);
 INLINE QSP_BOOL qspNewLoop(QSPString s, QSP_TINYINT *errorCode, QSPCachedLoop **res);
-INLINE QSP_BOOL qspNewUserCallArgs(QSPString s, QSP_TINYINT *argsCount, QSP_TINYINT *errorCode, QSPCachedArg **res);
+INLINE QSP_BOOL qspNewUserCallArgs(QSPString s, QSP_TINYINT *statCode, QSP_TINYINT *argsCount, QSP_TINYINT *errorCode, QSPCachedArg **res);
 INLINE QSP_BOOL qspNewAct(QSPString s, QSP_TINYINT *errorCode, QSPCachedAct **res);
 INLINE QSP_BOOL qspNewSingleArg(QSPString s, QSP_TINYINT *argsCount, QSP_TINYINT *errorCode, QSPCachedArg **res);
 INLINE QSP_BOOL qspNewRegularArgs(QSP_TINYINT statCode, QSPString s, QSP_TINYINT *argsCount, QSP_TINYINT *errorCode, QSPCachedArg **res);
 INLINE QSP_BOOL qspInitAssignmentTargets(QSPCachedTarget *targets, QSPString names, QSP_TINYINT *errorCode, int *res);
 INLINE QSP_BOOL qspInitAssignmentTarget(QSPCachedTarget *target, QSPString s, QSP_TINYINT *errorCode);
 INLINE QSP_BOOL qspAppendRegularArgs(QSPCachedArg *foundArgs, QSP_TINYINT argsCount, QSP_TINYINT statCode, QSPString s, QSP_TINYINT *errorCode, QSP_TINYINT *res);
+INLINE QSP_BOOL qspAppendArgs(QSPCachedArg *foundArgs, QSP_TINYINT argsCount, QSP_TINYINT statCode, QSP_TINYINT minArgsCount, QSP_TINYINT maxArgsCount, QSPString s, QSP_TINYINT *errorCode, QSP_TINYINT *res);
 INLINE QSP_BOOL qspCopyToNewArgs(QSPCachedArg *foundArgs, QSP_TINYINT argsCount, QSPCachedArg **res);
 INLINE void qspFreeArg(QSPCachedArg *arg);
 INLINE void qspFreeArgs(QSPCachedArg *args, int count);
@@ -167,7 +169,7 @@ INLINE QSP_BOOL qspInitStatData(QSPCachedStat *stat, QSPString s, QSPString line
     case QSP_STAT_LOOP:
         return qspNewLoop(s, &stat->ErrorCode, &stat->Data.Loop);
     case QSP_STAT_USERCALL:
-        return qspNewUserCallArgs(s, &stat->ArgsCount, &stat->ErrorCode, &stat->Data.Args);
+        return qspNewUserCallArgs(s, &stat->Stat, &stat->ArgsCount, &stat->ErrorCode, &stat->Data.Args);
     case QSP_STAT_ACT:
         return qspNewAct(s, &stat->ErrorCode, &stat->Data.Act);
     case QSP_STAT_IMPLICITSTATEMENT:
@@ -314,11 +316,11 @@ INLINE QSP_BOOL qspNewLoop(QSPString s, QSP_TINYINT *errorCode, QSPCachedLoop **
     return QSP_TRUE;
 }
 
-INLINE QSP_BOOL qspNewUserCallArgs(QSPString s, QSP_TINYINT *argsCount, QSP_TINYINT *errorCode, QSPCachedArg **res)
+INLINE QSP_BOOL qspNewUserCallArgs(QSPString s, QSP_TINYINT *statCode, QSP_TINYINT *argsCount, QSP_TINYINT *errorCode, QSPCachedArg **res)
 {
     QSP_TINYINT count;
     QSPString name;
-    int nameIndex;
+    int nameIndex, hostIndex;
     QSPCachedArg foundArgs[QSP_MAXSTATARGS];
     qspSkipSpaces(&s);
     name = qspParseToDelim(&s, QSP_CHAR_DELIM);
@@ -327,11 +329,25 @@ INLINE QSP_BOOL qspNewUserCallArgs(QSPString s, QSP_TINYINT *argsCount, QSP_TINY
         *errorCode = QSP_ERR_SYNTAX;
         return QSP_TRUE;
     }
-    if (!qspGetLocNameIndex(name, QSP_TRUE, &nameIndex)) return QSP_FALSE;
-    foundArgs[0].Data.Value = qspLocRefVariant(nameIndex); /* the name goes first */
-    foundArgs[0].Type = QSP_ARG_LITERAL;
-    if (!qspAppendRegularArgs(foundArgs, 1, QSP_STAT_USERCALL, s, errorCode, &count))
-        return QSP_FALSE;
+    hostIndex = qspFindHostFunc(name);
+    if (hostIndex >= 0)
+    {
+        /* The host goes before the locations, the index goes first */
+        QSPHostFunc *func = qspHostFuncs + hostIndex;
+        *statCode = QSP_STAT_HOSTCALL;
+        foundArgs[0].Data.Value = qspNumVariant(hostIndex);
+        foundArgs[0].Type = QSP_ARG_LITERAL;
+        if (!qspAppendArgs(foundArgs, 1, QSP_STAT_HOSTCALL, func->MinArgsCount + 1, func->MaxArgsCount + 1, s, errorCode, &count))
+            return QSP_FALSE;
+    }
+    else
+    {
+        if (!qspGetLocNameIndex(name, QSP_TRUE, &nameIndex)) return QSP_FALSE;
+        foundArgs[0].Data.Value = qspLocRefVariant(nameIndex); /* the name goes first */
+        foundArgs[0].Type = QSP_ARG_LITERAL;
+        if (!qspAppendRegularArgs(foundArgs, 1, QSP_STAT_USERCALL, s, errorCode, &count))
+            return QSP_FALSE;
+    }
     if (*errorCode) return QSP_TRUE;
     if (!qspCopyToNewArgs(foundArgs, count, res))
         return QSP_FALSE;
@@ -481,6 +497,11 @@ INLINE QSP_BOOL qspInitAssignmentTarget(QSPCachedTarget *target, QSPString s, QS
 
 INLINE QSP_BOOL qspAppendRegularArgs(QSPCachedArg *foundArgs, QSP_TINYINT argsCount, QSP_TINYINT statCode, QSPString s, QSP_TINYINT *errorCode, QSP_TINYINT *res)
 {
+    return qspAppendArgs(foundArgs, argsCount, statCode, qspStats[statCode].MinArgsCount, qspStats[statCode].MaxArgsCount, s, errorCode, res);
+}
+
+INLINE QSP_BOOL qspAppendArgs(QSPCachedArg *foundArgs, QSP_TINYINT argsCount, QSP_TINYINT statCode, QSP_TINYINT minArgsCount, QSP_TINYINT maxArgsCount, QSPString s, QSP_TINYINT *errorCode, QSP_TINYINT *res)
+{
     if (qspSkipSpaces(&s))
     {
         if (*s.Str == QSP_LRBRACK_CHAR) /* arguments might be specified using parentheses */
@@ -500,11 +521,9 @@ INLINE QSP_BOOL qspAppendRegularArgs(QSPCachedArg *foundArgs, QSP_TINYINT argsCo
         }
         if (!qspIsEmpty(s))
         {
-            QSP_TINYINT *argsTypes, maxArgsCount;
+            QSP_TINYINT *argsTypes = qspStats[statCode].ArgsTypes;
             QSP_CHAR *pos;
             QSPString arg;
-            maxArgsCount = qspStats[statCode].MaxArgsCount;
-            argsTypes = qspStats[statCode].ArgsTypes;
             while (1)
             {
                 if (argsCount >= maxArgsCount)
@@ -541,7 +560,7 @@ INLINE QSP_BOOL qspAppendRegularArgs(QSPCachedArg *foundArgs, QSP_TINYINT argsCo
             }
         }
     }
-    if (argsCount < qspStats[statCode].MinArgsCount)
+    if (argsCount < minArgsCount)
         *errorCode = QSP_ERR_ARGSCOUNT;
     *res = argsCount;
     return QSP_TRUE;

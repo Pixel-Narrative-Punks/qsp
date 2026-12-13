@@ -64,6 +64,9 @@
     #include "../qsp.h"
     #include "qsp_export.h"
 
+    typedef QSP_BOOL (*QSP_HOST_FUNCTION)(QSPVariant *args, int count, QSPVariant *result, void *userData);
+    typedef QSP_BOOL (*QSP_HOST_STATEMENT)(QSPVariant *args, int count, void *userData);
+
     #ifdef __cplusplus
     extern "C"
     {
@@ -136,6 +139,13 @@
     /* Names: the name index is valid only while the current world is loaded */
     QSP_EXTERN int QSPGetNameIndex(QSPString name, QSP_BOOL toIntern);
     QSP_EXTERN QSPString QSPGetName(int nameIndex);
+    /* Host functions: registered after QSPInit, before any code gets loaded or executed */
+    QSP_EXTERN QSP_BOOL QSPRegisterFunction(QSPString name, int minArgs, int maxArgs, QSP_TINYINT resultType, QSP_HOST_FUNCTION func, void *userData);
+    QSP_EXTERN QSP_BOOL QSPRegisterStatement(QSPString name, int minArgs, int maxArgs, QSP_HOST_STATEMENT func, void *userData);
+    QSP_EXTERN QSP_BOOL QSPRegisterProfile(QSPString name, QSPString version);
+    QSP_EXTERN void QSPSetResultNum(QSPVariant *result, QSP_BIGINT value);
+    QSP_EXTERN void QSPSetResultStr(QSPVariant *result, QSPString value);
+    QSP_EXTERN void QSPSetResultTuple(QSPVariant *result, QSPVariant *items, int count);
 
     #ifdef __cplusplus
     }

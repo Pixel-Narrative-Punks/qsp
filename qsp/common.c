@@ -11,6 +11,7 @@
 #include "codetools.h"
 #include "errors.h"
 #include "game.h"
+#include "hostfuncs.h"
 #include "locations.h"
 #include "mathops.h"
 #include "memory.h"
@@ -82,6 +83,7 @@ QSP_BOOL qspInitRuntime(unsigned int seed)
     qspCurWindowsDisplayState = QSP_WIN_MAIN | QSP_WIN_VARS | QSP_WIN_ACTS | QSP_WIN_OBJS | QSP_WIN_INPUT;
     qspSetSeed(seed);
     qspInitCallbacks();
+    qspInitHostFuncs();
     qspPrepareExecution(QSP_TRUE);
     qspMemClear(QSP_TRUE);
     return QSP_TRUE;
@@ -95,12 +97,16 @@ void qspTerminateRuntime(void)
     qspTerminateWorld();
     qspTerminateNames();
     qspTerminateStackAllocator();
+    qspTerminateHostFuncs();
     qspResetError(QSP_FALSE);
 }
 
 void qspPrepareExecution(QSP_BOOL toInit)
 {
     qspResetError(toInit);
+
+    /* The code gets compiled with the current set of the host functions */
+    if (!toInit) qspIsHostRegistryLocked = QSP_TRUE;
 
     if (!qspIsInCallback)
     {

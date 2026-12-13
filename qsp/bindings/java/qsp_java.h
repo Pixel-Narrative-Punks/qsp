@@ -68,6 +68,8 @@
     jobject qspToJavaVariant(JNIEnv *env, QSPVariant *value);
     QSP_BOOL qspFromJavaVariant(JNIEnv *env, jobject variant, QSPVariant *res);
     jobject qspToJavaVarItem(JNIEnv *env, QSPVariant *value, QSPVariant *key);
+    QSP_BOOL qspReserveJavaHostHandler(void);
+    void qspSetJavaHostHandler(int index, jobject globalTarget, jmethodID method);
 
     QSP_BOOL qspOpenQuestFromFILE(FILE *f);
     QSP_BOOL qspIncludeQuestFromFILE(FILE *f);

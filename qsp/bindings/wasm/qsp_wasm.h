@@ -92,6 +92,10 @@
     /* Names: the name index is valid only while the current world is loaded */
     QSP_WASM_EXPORT int QSPGetNameIndex(QSP_CHAR *name, QSP_BOOL toIntern);
     QSP_WASM_EXPORT void QSPGetName(int nameIndex, QSPString *name);
+    /* Host functions */
+    QSP_WASM_EXPORT QSP_BOOL QSPRegisterFunction(QSP_CHAR *name, int minArgs, int maxArgs, int resultType);
+    QSP_WASM_EXPORT QSP_BOOL QSPRegisterStatement(QSP_CHAR *name, int minArgs, int maxArgs);
+    QSP_WASM_EXPORT QSP_BOOL QSPRegisterProfile(QSP_CHAR *name, QSP_CHAR *version);
     /* Sanitizer builds */
     QSP_WASM_EXPORT void QSPRunChecks(void);
 

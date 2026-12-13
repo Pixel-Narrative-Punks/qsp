@@ -12,6 +12,7 @@
 #include "common.h"
 #include "errors.h"
 #include "game.h"
+#include "hostfuncs.h"
 #include "locations.h"
 #include "mathops.h"
 #include "memory.h"
@@ -203,6 +204,8 @@ void qspInitStats(void)
     qspAddStatement(QSP_STAT_OPENQST, qspStatementOpenQst, 1, 1, QSP_TYPE_STR);
 
     qspAddStatement(QSP_STAT_SETTIMER, qspStatementSetTimer, 1, 1, QSP_TYPE_NUM);
+
+    qspAddStatement(QSP_STAT_HOSTCALL, qspStatementHostCall, 1, QSP_MAXSTATARGS, QSP_TYPE_NUM, QSP_TYPE_UNDEF, QSP_TYPE_TERM);
 
     /* Properties */
     qspSetStatProps(QSP_STAT_ACT, QSP_STATPROP_COLONREQUIRED, QSP_STAT_MULTILINEACT);

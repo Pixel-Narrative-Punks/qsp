@@ -13,9 +13,20 @@
 #include "../../actions.h"
 #include "../../common.h"
 #include "../../errors.h"
+#include "../../hostfuncs.h"
 #include "../../locations.h"
 #include "../../objects.h"
 #include "../../text.h"
+#include "../../variant.h"
+
+typedef struct
+{
+    jobject Target;
+    jmethodID Method;
+} QSPJavaHostHandler;
+
+static QSPJavaHostHandler *qspJavaHostHandlers = 0;
+static int qspJavaHostHandlersCount = 0;
 
 static int qspOldFullRefreshCount = 0;
 
@@ -25,6 +36,14 @@ INLINE JNIEnv *qspGetJniEnv()
     /* Callbacks should be called on the JVM threads only */
     (*qspJvm)->GetEnv(qspJvm, (void **)&javaEnv, JNI_VERSION_1_6);
     return javaEnv;
+}
+
+INLINE QSP_BOOL qspCheckJavaException(JNIEnv *env)
+{
+    if (!(*env)->ExceptionCheck(env)) return QSP_FALSE;
+    (*env)->ExceptionDescribe(env);
+    (*env)->ExceptionClear(env);
+    return QSP_TRUE;
 }
 
 void qspInitCallbacks(void)
@@ -492,6 +511,92 @@ QSPString qspCallVersion(QSPString param)
         return res;
     }
     return qspNullString;
+}
+
+QSP_BOOL qspReserveJavaHostHandler(void)
+{
+    /* The indices of the functions go one by one, the handler of the next one gets reserved before its registration */
+    QSPJavaHostHandler *newHandlers = (QSPJavaHostHandler *)realloc(qspJavaHostHandlers, (qspHostFuncsCount + 1) * sizeof(QSPJavaHostHandler));
+    if (!newHandlers) return QSP_FALSE;
+    qspJavaHostHandlers = newHandlers;
+    return QSP_TRUE;
+}
+
+void qspSetJavaHostHandler(int index, jobject globalTarget, jmethodID method)
+{
+    QSPJavaHostHandler *handler = qspJavaHostHandlers + index;
+    handler->Target = globalTarget;
+    handler->Method = method;
+    qspJavaHostHandlersCount = index + 1;
+}
+
+QSP_BOOL qspCallHostFunction(int index, QSPVariant *args, int count, QSPVariant *res)
+{
+    /* The engine prepares the call state, a Java exception is a failure of the host */
+    int i;
+    QSP_BOOL isOk;
+    jobject jniItem;
+    jobjectArray jniArgs;
+    QSPJavaHostHandler *handler = qspJavaHostHandlers + index;
+    JNIEnv *javaEnv = qspGetJniEnv();
+
+    jniArgs = (*javaEnv)->NewObjectArray(javaEnv, count, qspVariantClass, 0);
+    if (!jniArgs)
+    {
+        qspCheckJavaException(javaEnv);
+        qspSetError(QSP_ERR_MEMORY);
+        return QSP_FALSE;
+    }
+    for (i = 0; i < count; ++i)
+    {
+        jniItem = qspToJavaVariant(javaEnv, args + i);
+        if (!jniItem)
+        {
+            (*javaEnv)->DeleteLocalRef(javaEnv, jniArgs);
+            return QSP_FALSE;
+        }
+        (*javaEnv)->SetObjectArrayElement(javaEnv, jniArgs, i, jniItem);
+        (*javaEnv)->DeleteLocalRef(javaEnv, jniItem);
+    }
+
+    if (res)
+    {
+        jobject jniRes = (*javaEnv)->CallObjectMethod(javaEnv, handler->Target, handler->Method, jniArgs);
+        isOk = !qspCheckJavaException(javaEnv);
+        if (isOk && jniRes)
+        {
+            /* null means the undefined value */
+            QSPVariant value;
+            if (qspFromJavaVariant(javaEnv, jniRes, &value))
+            {
+                qspSetHostResult(res, &value);
+                qspFreeVariant(&value);
+            }
+        }
+        if (jniRes) (*javaEnv)->DeleteLocalRef(javaEnv, jniRes);
+    }
+    else
+    {
+        (*javaEnv)->CallVoidMethod(javaEnv, handler->Target, handler->Method, jniArgs);
+        isOk = !qspCheckJavaException(javaEnv);
+    }
+
+    (*javaEnv)->DeleteLocalRef(javaEnv, jniArgs);
+    return isOk;
+}
+
+void qspReleaseHostFunctions(void)
+{
+    if (qspJavaHostHandlers)
+    {
+        int i;
+        JNIEnv *javaEnv = qspGetJniEnv();
+        for (i = 0; i < qspJavaHostHandlersCount; ++i)
+            (*javaEnv)->DeleteGlobalRef(javaEnv, qspJavaHostHandlers[i].Target);
+        free(qspJavaHostHandlers);
+    }
+    qspJavaHostHandlers = 0;
+    qspJavaHostHandlersCount = 0;
 }
 
 #endif

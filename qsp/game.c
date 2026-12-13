@@ -12,6 +12,7 @@
 #include "coding.h"
 #include "common.h"
 #include "errors.h"
+#include "hostfuncs.h"
 #include "locations.h"
 #include "mathops.h"
 #include "names.h"
@@ -310,6 +311,7 @@ INLINE QSP_BOOL qspLoadGameData(QSPString *rawStrs, QSPString *strs)
 QSP_BOOL qspOpenGame(void *data, int dataSize)
 {
     QSPFileStrs fileStrs;
+    qspIsHostRegistryLocked = QSP_TRUE; /* the code gets compiled with the current set of the host functions */
     if (!qspPrepareGameData(data, dataSize, &fileStrs))
         return QSP_FALSE;
     qspClearAllIncludes(QSP_FALSE);
@@ -331,6 +333,7 @@ QSP_BOOL qspIncludeGame(void *data, int dataSize)
 {
     QSPFileStrs fileStrs;
     int oldLocsCount;
+    qspIsHostRegistryLocked = QSP_TRUE;
     if (!qspMainLocsCount)
     {
         qspSetError(QSP_ERR_GAMENOTLOADED);
