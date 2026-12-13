@@ -48,6 +48,7 @@
     /* Execution */
     QSP_BOOL qspExecHostFunction(int index, QSPVariant *args, QSP_TINYINT count, QSPVariant *res);
     void qspStatementHostCall(QSPVariant *args, QSP_TINYINT count, QSP_TINYINT extArg);
+    void qspExecUserCall(QSPVariant *args, QSP_TINYINT count, QSPVariant *res);
     void qspFunctionHostFunc(QSPVariant *args, QSP_TINYINT count, QSPVariant *res);
     void qspFunctionHostProfile(QSPVariant *args, QSP_TINYINT count, QSPVariant *res);
     void qspFunctionHostProfileMin(QSPVariant *args, QSP_TINYINT count, QSPVariant *res);

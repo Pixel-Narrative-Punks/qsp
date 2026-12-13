@@ -170,6 +170,7 @@
         QSP_OP_MSECSCOUNT,
         QSP_OP_QSPVER,
         QSP_OP_HOSTFUNC, /* call of a host function */
+        QSP_OP_USERFUNC, /* call of a location with @ */
         QSP_OP_HOSTFUNCEXISTS,
         QSP_OP_HOSTPROF,
         QSP_OP_HOSTPROFMIN,

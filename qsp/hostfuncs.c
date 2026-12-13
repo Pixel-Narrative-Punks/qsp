@@ -8,7 +8,9 @@
 #include "hostfuncs.h"
 #include "callbacks.h"
 #include "errors.h"
+#include "locations.h"
 #include "mathops.h"
+#include "names.h"
 #include "text.h"
 #include "tuples.h"
 #include "variant.h"
@@ -452,6 +454,25 @@ void qspStatementHostCall(QSPVariant *args, QSP_TINYINT count, QSP_TINYINT QSP_U
 {
     /* The first argument is the index of the function, the call with @@ doesn't give a value */
     qspExecHostFunction((int)QSP_NUM(args[0]), args + 1, count - 1, 0);
+}
+
+void qspExecUserCall(QSPVariant *args, QSP_TINYINT count, QSPVariant *res)
+{
+    /* A call with @ or @@ of a name without a host function */
+    int nameIndex;
+    if (!qspGetLocNameIndexByArg(args, QSP_FALSE, &nameIndex)) return;
+    if (!qspGetLoc(nameIndex))
+    {
+        QSPString name = qspGetNameText(nameIndex);
+        int nsLen = qspStrLen(QSP_STATIC_STR(QSP_HOSTSTDNAMESPACE));
+        /* A missing name of the namespace "qsp." is a missing host function */
+        if (qspStrLen(name) > nsLen && qspIsInStdNamespace(name))
+            qspSetErrorWithDetails(QSP_ERR_HOSTFUNCNOTFOUND, name);
+        else
+            qspSetError(QSP_ERR_LOCNOTFOUND);
+        return;
+    }
+    qspExecLocWithArgs(nameIndex, args + 1, count - 1, QSP_TRUE, res);
 }
 
 void qspFunctionHostFunc(QSPVariant *args, QSP_TINYINT QSP_UNUSED(count), QSPVariant *res)

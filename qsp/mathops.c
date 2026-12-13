@@ -263,6 +263,7 @@ void qspInitMath(void)
     qspAddOperation(QSP_OP_QSPVER, 30, qspFunctionQspVer, QSP_TYPE_STR, 0, 1, QSP_TYPE_STR);
 
     qspAddOperation(QSP_OP_HOSTFUNC, 30, 0, QSP_TYPE_UNDEF, 0, QSP_HOSTMAXARGS, QSP_TYPE_UNDEF, QSP_TYPE_TERM);
+    qspAddOperation(QSP_OP_USERFUNC, 30, qspExecUserCall, QSP_TYPE_UNDEF, 1, QSP_MAXMATHOPARGS, QSP_TYPE_LOCREF, QSP_TYPE_UNDEF, QSP_TYPE_TERM);
     qspAddOperation(QSP_OP_HOSTFUNCEXISTS, 30, qspFunctionHostFunc, QSP_TYPE_BOOL, 1, 1, QSP_TYPE_STR);
     qspAddOperation(QSP_OP_HOSTPROF, 30, qspFunctionHostProfile, QSP_TYPE_STR, 1, 1, QSP_TYPE_STR);
     qspAddOperation(QSP_OP_HOSTPROFMIN, 30, qspFunctionHostProfileMin, QSP_TYPE_BOOL, 2, 2, QSP_TYPE_STR, QSP_TYPE_STR);
@@ -982,7 +983,7 @@ INLINE QSP_BOOL qspAppendExpressionToCompiled(QSPMathExp *expression, QSPString 
                         qspFreeVariant(&v);
                         break;
                     }
-                    call.OpCode = QSP_OP_FUNC;
+                    call.OpCode = QSP_OP_USERFUNC;
                     call.ArgsCount = 1; /* added the function name already */
                 }
                 /* Add a function call */

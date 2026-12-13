@@ -1004,9 +1004,12 @@ INLINE void qspStatementClear(QSPVariant *QSP_UNUSED(args), QSP_TINYINT QSP_UNUS
     }
 }
 
-INLINE void qspStatementGoSub(QSPVariant *args, QSP_TINYINT count, QSP_TINYINT QSP_UNUSED(extArg))
+INLINE void qspStatementGoSub(QSPVariant *args, QSP_TINYINT count, QSP_TINYINT extArg)
 {
-    qspExecLocByArgWithArgs(args, args + 1, count - 1, QSP_TRUE, 0);
+    if (extArg == QSP_STAT_USERCALL)
+        qspExecUserCall(args, count, 0);
+    else
+        qspExecLocByArgWithArgs(args, args + 1, count - 1, QSP_TRUE, 0);
 }
 
 INLINE void qspStatementGoTo(QSPVariant *args, QSP_TINYINT count, QSP_TINYINT extArg)
