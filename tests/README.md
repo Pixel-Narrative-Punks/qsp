@@ -60,6 +60,7 @@ fail the test.
 | `@reply isplay 0/1` | queues a reply to the "is playing" callback |
 | `@clock N` | sets the clock of the host to `N` milliseconds; the clock starts at 0 with the test and can't go back. The callback returns the time passed since its previous call, so `MSECSCOUNT` gives the time since the start of the test or since the last restart of the game |
 | `@init-game CODE` | the `INITGAME` callback executes `CODE` with `QSPExecString`; an error stops the call that started the game |
+| `@debug-exec CODE` | the `DEBUG` callback executes `CODE` with `QSPExecString`; the engine drops an error of this code and the game goes on |
 | `@calc-buffer N` | the size of the buffer of `QSPCalculateStrExpression` in characters with the final zero (32K by default) |
 | `@watch-msg-state` | every `MSG` callback also records the event `state curloc=LOC exec=LOCATION:LINE:LOCAL:ACTION` with `QSPGetCurLocation` & `QSPGetCurStateData` |
 | `@watch-msg-code` | every `MSG` callback also records the executing code (`QSPGetCurStateCode`) as the events `code NUM: CODE`, or `code none` for -1 |
@@ -130,10 +131,11 @@ line as the errors give it. The block `none` stands for the answer -1 of
 the engine: no location, no action or no code. The lists are read
 completely: the runner asks the engine for the number of the items first.
 
-The arguments are checked strictly: a number has to be a whole integer,
-a list has to be in brackets, `@expect-event`, `@expect-no-event`,
-`@expect-error` and `@expect-count` need a non-empty text, and
-`@expect-events` takes no argument. A malformed check fails the test.
+The arguments are checked strictly: a number has to be a whole integer
+that fits an `int`, a list has to be in brackets, `@expect-event`,
+`@expect-no-event`, `@expect-error` and `@expect-count` need a non-empty
+text, and `@expect-events` takes no argument. A malformed check fails
+the test.
 `@expect` itself is always an expression check, so `@expect count => 2`
 reads the variable `count`.
 
