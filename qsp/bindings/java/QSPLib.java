@@ -30,7 +30,10 @@ public abstract class QSPLib {
         TOOMANYVARS,
         INCORRECTREGEXP,
         CODENOTFOUND,
-        LOOPWHILENOTFOUND
+        LOOPWHILENOTFOUND,
+        HOSTFUNCFAILED,
+        HOSTFUNCNOTFOUND,
+        INCORRECTVERSION
     }
 
     public final class Window {
