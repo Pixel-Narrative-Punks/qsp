@@ -7,10 +7,12 @@
 
 #include "hostfuncs.h"
 #include "callbacks.h"
+#include "common.h"
 #include "errors.h"
 #include "locations.h"
 #include "mathops.h"
 #include "names.h"
+#include "statements.h"
 #include "text.h"
 #include "tuples.h"
 #include "variant.h"
@@ -501,4 +503,26 @@ void qspFunctionHostProfileMin(QSPVariant *args, QSP_TINYINT QSP_UNUSED(count), 
     profile = qspGetHostProfile(QSP_STR(args[0]));
     QSP_PNUM(res) = QSP_TOBOOL(profile && profile->VersionParts[0] == parts[0] &&
         qspCompareHostVersions(profile->VersionParts, parts) >= 0);
+}
+
+QSP_BOOL qspExecHostEvent(QSPString locName, QSPVariant *args, int count)
+{
+    int i;
+    QSPVariant eventArgs[QSP_MAXSTATARGS];
+    /* Refused without an error inside the callbacks, the host queues the events */
+    if (qspIsInCallback || count < 0 || count > QSP_MAXSTATARGS || (count && !args)) return QSP_FALSE;
+    qspPrepareExecution(QSP_FALSE);
+    /* The values stay with the host */
+    for (i = 0; i < count; ++i)
+    {
+        if (!qspCopyToNewVariant(args + i, eventArgs + i))
+        {
+            qspFreeVariants(eventArgs, i);
+            return QSP_FALSE;
+        }
+    }
+    qspNormalizeHostValues(eventArgs, count);
+    qspExecLocByNameWithArgs(locName, eventArgs, (QSP_TINYINT)count, QSP_FALSE, 0);
+    qspFreeVariants(eventArgs, count);
+    return (QSP_BOOL)(qspErrorNum == 0);
 }
