@@ -58,6 +58,7 @@ fail the test.
 | `@reply version TEXT` | queues a reply to the version callback (`$QSPVER`) |
 | `@reply menu N` | queues the item index chosen in `MENU` (`-1` closes the menu) |
 | `@reply isplay 0/1` | queues a reply to the "is playing" callback |
+| `@reply host NAME REPLY` | queues a reply to the next call of the host function `NAME` (the spelling of its registration), see [Host functions](#host-functions) |
 | `@clock N` | sets the clock of the host to `N` milliseconds; the clock starts at 0 with the test and can't go back. The callback returns the time passed since its previous call, so `MSECSCOUNT` gives the time since the start of the test or since the last restart of the game |
 | `@init-game CODE` | the `INITGAME` callback executes `CODE` with `QSPExecString`; an error stops the call that started the game |
 | `@debug-exec CODE` | the `DEBUG` callback executes `CODE` with `QSPExecString`; the engine drops an error of this code and the game goes on |
@@ -78,7 +79,7 @@ fail the test.
 | `@select-act N` / `@exec-act` | `QSPSetSelActionIndex` / `QSPExecuteSelActionCode` |
 | `@select-obj N` | `QSPSetSelObjectIndex` |
 | `@restart` | `QSPRestartGame` |
-| `@seed N` | creates a new engine with `QSPInit(N)`: the game is loaded again, the state of the old engine is lost, the events and the slots of the saves are kept |
+| `@seed N` | creates a new engine with `QSPInit(N)`: the game is loaded again, the state of the old engine and its host functions are lost, the events, the slots of the saves and the store of `qsp.db` are kept |
 | `@remember NAME EXPR` | keeps the number `EXPR` in the runner, it outlives `@seed` |
 | `@recall NAME` | assigns the remembered number to the variable `NAME` of the engine |
 | `@save NAME` / `@load-save NAME` | `QSPSaveGameAsData` / `QSPOpenSavedGameFromData` into/from an in-memory slot |
@@ -97,6 +98,33 @@ consumed with `@expect-error`; an unconsumed error fails the test at the
 next action or at the end of the test. `NAME` is the `QSP_ERR_*` name
 without the prefix.
 
+### Host functions
+
+The engine accepts the registrations only till it loads or executes code,
+so these commands go before the first action of the test, or after `@seed`
+(a later registration checks that the engine refuses it).
+
+| Command | Meaning |
+|---|---|
+| `@host-func [!] NAME MIN MAX [TYPE]` | `QSPRegisterFunction`; `TYPE` is the type of the result: `?` (default, the result as it is), `#`, `$`, `%` (tuple) or the number of a `QSP_TYPE_*`; `!` expects a refusal |
+| `@host-stat [!] NAME MIN MAX` | `QSPRegisterStatement` |
+| `@host-profile [!] NAME VERSION` | `QSPRegisterProfile` |
+| `@host-db` | registers the standard `qsp.db.get`, `qsp.db.set` & `qsp.db.del` with the profile `qsp.db 1.0.0` over a store of the runner, the store lasts till the end of the test |
+
+Every call is recorded as the event `host NAME [ARGS]`, the arguments are
+QSP literals; an argument of another type than a number, a string or a
+tuple of them fails the test. A call without a queued reply succeeds
+without a result. The replies (`@reply host NAME REPLY`):
+
+| Reply | Meaning |
+|---|---|
+| `=> VALUE` | the result, a QSP literal without field names (a statement ignores it) |
+| `ok` | the call succeeds without a result |
+| `fail` | the call fails (`HOSTFUNCFAILED`) |
+| `exec CODE` | tries `QSPExecString` from the call, records `host-exec 0/1` |
+| `register NAME` | tries `QSPRegisterProfile(NAME, '1.0.0')` from the call, records `host-register 0/1` |
+| `read NAME` | reads a variable from the call, records `read NAME => VALUE` |
+
 ### Checks
 
 | Command | Checks |
@@ -114,6 +142,8 @@ without the prefix.
 | `@expect-calc-str EXPR => VALUE` / `@expect-calc-num EXPR => VALUE` | `QSPCalculateStrExpression` / `QSPCalculateNumExpression` (they execute code like an action); `VALUE` is `?` when the call fails, an error of the engine is left pending |
 | `@expect-version EXPR` | `QSPGetVersion`, `EXPR` is a QSP expression: `$QSPVER` gives the version of the engine when the host doesn't reply |
 | `@expect-error-desc NAME TEXT` | `QSPGetErrorDesc` of the error `NAME` |
+| `@expect-last-error-desc TEXT` | the description of `QSPGetLastErrorData` with the details of the error, e.g. `External function not found! (QSP.DB.GET)` |
+| `@expect-same-saves NAME1 NAME2` | the in-memory saves are equal byte by byte |
 | `@expect-size NAME N` | `QSPGetVarValuesCount` |
 | `@expect-index NAME KEY => N` | `QSPGetVarIndexByKey`, `KEY` is a QSP expression, `-1` when the key isn't found |
 | `@expect-item NAME INDEX => VALUE [key KEY]` | `QSPGetVarValue` of the item with its key (`key` is left out when the item has no key); the value is read as it is, the engine ignores a type prefix of the name |
@@ -160,7 +190,7 @@ Callbacks are recorded with the names used by qsp-wasm-engine:
 `include_game FILE`, `remove_game [FILE]`,
 `init_game IS_NEW`,
 `save_game [FILE]`, `load_save [FILE]`, `debug LOC:LINE:LOCAL:ACT CODE`,
-`error NAME`. An argument in brackets is omitted when it's empty.
+`error NAME`, `host NAME [ARGS]`. An argument in brackets is omitted when it's empty.
 `panel_visibility` passes the `QSP_WIN_*` flags. The refresh callback
 records the windows marked by `QSPGetWindowsChangedState`, or every window
 when the refresh is forced, like `onRefresh()` of qsp-wasm-engine.

@@ -16,6 +16,7 @@
 
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -428,6 +429,16 @@ typedef struct
     int Size;
 } SaveSlot;
 
+typedef struct
+{
+    char *Name; /* the spelling of the registration */
+    int IsStatement;
+    int IsRegistered;
+    int IsDb; /* a function of qsp.db over the store of the runner */
+    char **Replies; /* scripts of the next calls */
+    int RepliesCount;
+} HostFunc;
+
 static struct
 {
     const char *FileName;
@@ -468,6 +479,11 @@ static struct
     char **RememberedNames; /* numbers kept by @remember, they outlive the engine */
     char **RememberedValues;
     int RememberedCount;
+    HostFunc *HostFuncs; /* registered by the test, the index is the data of the handler */
+    int HostFuncsCount;
+    char **DbKeys; /* the store of qsp.db: formatted keys & values, it outlives the engine */
+    char **DbValues;
+    int DbCount;
 
     SaveSlot *Saves;
     int SavesCount;
@@ -1071,7 +1087,7 @@ static const char *errorName(int num)
         ERROR_NAME(INCORRECTVARNAME), ERROR_NAME(INCORRECTFIELDNAME), ERROR_NAME(DUPLICATEFIELD),
         ERROR_NAME(QUOTNOTFOUND), ERROR_NAME(BRACKETNOTFOUND), ERROR_NAME(SYNTAX), ERROR_NAME(UNKNOWNACTION),
         ERROR_NAME(ARGSCOUNT), ERROR_NAME(TOOMANYVARS), ERROR_NAME(INCORRECTREGEXP), ERROR_NAME(CODENOTFOUND),
-        ERROR_NAME(LOOPWHILENOTFOUND)
+        ERROR_NAME(LOOPWHILENOTFOUND), ERROR_NAME(HOSTFUNCFAILED), ERROR_NAME(HOSTFUNCNOTFOUND), ERROR_NAME(INCORRECTVERSION)
     };
     static char buf[32];
     if (num >= 0 && num < (int)(sizeof(names) / sizeof(names[0])) && names[num]) return names[num];
@@ -1405,10 +1421,16 @@ static void initEngine(unsigned int seed)
     setCallbacks();
 }
 
+static void freeHostFuncs(void);
+
 static void resetEngine(void)
 {
     int i;
     initEngine(RAND_SEED);
+    freeHostFuncs();
+    i = T.DbCount;
+    freeStrings(&T.DbKeys, &i);
+    freeStrings(&T.DbValues, &T.DbCount);
     freeGame(&T.Main);
     for (i = 0; i < T.ModulesCount; ++i) freeGame(T.Modules + i);
     free(T.Modules);
@@ -1955,6 +1977,370 @@ static void addReply(char ***replies, int *count, const char *value)
     (*replies)[(*count)++] = unescape(value);
 }
 
+/* ------------------------------------------------------------ */
+/* Host functions: every call becomes the event "host NAME [ARGS]", the replies script the calls */
+
+/* Parses a QSP literal without field names into a value allocated by the runner */
+static int parseValue(const char **str, QSPVariant *v)
+{
+    const char *s = skipSpaces(*str);
+    memset(v, 0, sizeof(QSPVariant));
+    v->Type = QSP_TYPE_UNDEF;
+    if (*s == '[')
+    {
+        v->Type = QSP_TYPE_TUPLE;
+        s = skipSpaces(s + 1);
+        if (*s != ']')
+        {
+            while (1)
+            {
+                QSPField *field;
+                v->Val.Tuple.Fields = xrealloc(v->Val.Tuple.Fields, (v->Val.Tuple.FieldsCount + 1) * sizeof(QSPField));
+                field = v->Val.Tuple.Fields + v->Val.Tuple.FieldsCount++;
+                field->NameIndex = 0;
+                if (!parseValue(&s, &field->Value)) return 0;
+                s = skipSpaces(s);
+                if (*s == ',')
+                {
+                    ++s;
+                    continue;
+                }
+                if (*s == ']') break;
+                return 0;
+            }
+        }
+        ++s;
+    }
+    else if (*s == '\'')
+    {
+        StrBuf text = {0};
+        char *unescaped;
+        for (++s; *s != '\'' || s[1] == '\''; ++s)
+        {
+            if (!*s)
+            {
+                free(text.Data);
+                return 0;
+            }
+            if (*s == '\'') ++s;
+            sbAddN(&text, s, 1);
+        }
+        ++s;
+        unescaped = unescape(sbStr(&text));
+        v->Type = QSP_TYPE_STR;
+        v->Val.Str = QSPStringFromC(toQsp(unescaped));
+        free(unescaped);
+        free(text.Data);
+    }
+    else if (*s == '?')
+        ++s;
+    else
+    {
+        char *end;
+        long long num = strtoll(s, &end, 10);
+        if (end == s) return 0;
+        v->Type = QSP_TYPE_NUM;
+        v->Val.Num = (QSP_BIGINT)num;
+        s = end;
+    }
+    *str = s;
+    return 1;
+}
+
+static void freeValue(QSPVariant *v)
+{
+    int i;
+    if (v->Type == QSP_TYPE_STR)
+        free(v->Val.Str.Str);
+    else if (v->Type == QSP_TYPE_TUPLE)
+    {
+        for (i = 0; i < v->Val.Tuple.FieldsCount; ++i) freeValue(&v->Val.Tuple.Fields[i].Value);
+        free(v->Val.Tuple.Fields);
+    }
+    memset(v, 0, sizeof(QSPVariant));
+}
+
+/* The host gets the values as numbers, strings & tuples only */
+static int isHostValue(const QSPVariant *v)
+{
+    int i;
+    if (v->Type == QSP_TYPE_TUPLE)
+    {
+        for (i = 0; i < v->Val.Tuple.FieldsCount; ++i)
+            if (!isHostValue(&v->Val.Tuple.Fields[i].Value)) return 0;
+        return 1;
+    }
+    return v->Type == QSP_TYPE_UNDEF || v->Type == QSP_TYPE_NUM || v->Type == QSP_TYPE_STR;
+}
+
+static void setResult(QSPVariant *result, const QSPVariant *value)
+{
+    if (value->Type == QSP_TYPE_NUM)
+        QSPSetResultNum(result, value->Val.Num);
+    else if (value->Type == QSP_TYPE_STR)
+        QSPSetResultStr(result, value->Val.Str);
+    else if (value->Type == QSP_TYPE_TUPLE)
+    {
+        /* The items of the tuple without names */
+        int i, count = value->Val.Tuple.FieldsCount;
+        QSPVariant *items = xmalloc((count ? count : 1) * sizeof(QSPVariant));
+        for (i = 0; i < count; ++i) items[i] = value->Val.Tuple.Fields[i].Value;
+        QSPSetResultTuple(result, items, count);
+        free(items);
+    }
+}
+
+/* qsp.db: the index of the formatted key */
+static int findDbKey(const QSPVariant *key, int toCreate)
+{
+    StrBuf sb = {0};
+    int i;
+    formatVariant(&sb, key);
+    for (i = 0; i < T.DbCount; ++i)
+    {
+        if (!strcmp(T.DbKeys[i], sbStr(&sb)))
+        {
+            free(sb.Data);
+            return i;
+        }
+    }
+    if (!toCreate)
+    {
+        free(sb.Data);
+        return -1;
+    }
+    T.DbKeys = xrealloc(T.DbKeys, (T.DbCount + 1) * sizeof(char *));
+    T.DbValues = xrealloc(T.DbValues, (T.DbCount + 1) * sizeof(char *));
+    T.DbKeys[T.DbCount] = sbTake(&sb);
+    T.DbValues[T.DbCount] = xstrdup("?");
+    return T.DbCount++;
+}
+
+static void callDb(const HostFunc *func, QSPVariant *args, QSPVariant *result)
+{
+    int index;
+    if (!strcmp(func->Name, "qsp.db.get"))
+    {
+        if ((index = findDbKey(args, 0)) >= 0)
+        {
+            QSPVariant value;
+            const char *text = T.DbValues[index];
+            if (parseValue(&text, &value))
+                setResult(result, &value);
+            else
+                fail("qsp.db can't restore %s", T.DbValues[index]);
+            freeValue(&value);
+        }
+    }
+    else if (!strcmp(func->Name, "qsp.db.set"))
+    {
+        StrBuf sb = {0};
+        index = findDbKey(args, 1);
+        formatVariant(&sb, args + 1);
+        free(T.DbValues[index]);
+        T.DbValues[index] = sbTake(&sb);
+    }
+    else if ((index = findDbKey(args, 0)) >= 0)
+    {
+        /* qsp.db.del */
+        free(T.DbKeys[index]);
+        free(T.DbValues[index]);
+        --T.DbCount;
+        T.DbKeys[index] = T.DbKeys[T.DbCount];
+        T.DbValues[index] = T.DbValues[T.DbCount];
+    }
+}
+
+static QSP_BOOL callHost(int funcIndex, QSPVariant *args, int count, QSPVariant *result)
+{
+    HostFunc *func = T.HostFuncs + funcIndex;
+    StrBuf sb = {0};
+    QSP_BOOL isOk = QSP_TRUE;
+    int i;
+    sbAddf(&sb, "host %s [", func->Name);
+    for (i = 0; i < count; ++i)
+    {
+        if (i) sbAdd(&sb, ", ");
+        formatVariant(&sb, args + i);
+        if (!isHostValue(args + i)) fail("host %s: argument %d has the type %d", func->Name, i + 1, args[i].Type);
+    }
+    sbAdd(&sb, "]");
+    addEvent(sbStr(&sb));
+    sbClear(&sb);
+    if (!func->IsStatement && !result) fail("host %s: no result for a function", func->Name);
+    if (func->IsDb) callDb(func, args, result);
+    if (func->RepliesCount)
+    {
+        const char *reply = func->Replies[0], *value;
+        if ((value = command(reply, "=>")))
+        {
+            QSPVariant v;
+            if (!parseValue(&value, &v) || *skipSpaces(value))
+                fail("incorrect reply '%s'", reply);
+            else if (result)
+                setResult(result, &v);
+            freeValue(&v);
+        }
+        else if (command(reply, "fail"))
+            isOk = QSP_FALSE;
+        else if ((value = command(reply, "exec")))
+        {
+            /* The API refuses to execute code while a host function runs */
+            QSP_CHAR *qCode = toQsp(value);
+            sbAddf(&sb, "host-exec %d", QSPExecString(QSPStringFromC(qCode), QSP_FALSE) ? 1 : 0);
+            addEvent(sbStr(&sb));
+            free(qCode);
+        }
+        else if ((value = command(reply, "read")))
+        {
+            /* Reading the state is allowed */
+            sbAddf(&sb, "read %s => ", value);
+            readVariable(&sb, value);
+            addEvent(sbStr(&sb));
+        }
+        else if ((value = command(reply, "register")))
+        {
+            /* The registry is closed while the game runs, a profile can't break the runner if it's accepted */
+            QSP_CHAR *qName = toQsp(value), *qVersion = toQsp("1.0.0");
+            sbAddf(&sb, "host-register %d", QSPRegisterProfile(QSPStringFromC(qName), QSPStringFromC(qVersion)) ? 1 : 0);
+            addEvent(sbStr(&sb));
+            free(qName);
+            free(qVersion);
+        }
+        else if (!command(reply, "ok"))
+            fail("unknown reply '%s'", reply);
+        shiftStrings(func->Replies, &func->RepliesCount);
+    }
+    free(sb.Data);
+    return isOk;
+}
+
+static QSP_BOOL cbHostFunc(QSPVariant *args, int count, QSPVariant *result, void *userData)
+{
+    return callHost((int)(intptr_t)userData, args, count, result);
+}
+
+static QSP_BOOL cbHostStat(QSPVariant *args, int count, void *userData)
+{
+    return callHost((int)(intptr_t)userData, args, count, 0);
+}
+
+/* Reads "[!] NAME", "!" expects a refusal */
+static char *takeRegisteredName(const char *arg, int *isRefusal, const char **rest)
+{
+    *isRefusal = (*arg == '!');
+    if (*isRefusal) arg = skipSpaces(arg + 1);
+    return takeWord(arg, rest);
+}
+
+/* @host-func [!] NAME MIN MAX [TYPE], @host-stat [!] NAME MIN MAX */
+static void registerHostFunc(const char *arg, int isStatement)
+{
+    const char *rest;
+    char *name;
+    int minArgs = 0, maxArgs = 0, resType = QSP_TYPE_UNDEF;
+    int isRefusal, isOk;
+    QSP_CHAR *qName;
+    HostFunc *func;
+    name = takeRegisteredName(arg, &isRefusal, &rest);
+    if (*name && parseInteger(rest, &minArgs, &rest) && parseInteger(rest, &maxArgs, &rest) && *rest && !isStatement)
+    {
+        /* The type of the result: ? (as it is), #, $, % (tuple) or the number of QSP_TYPE_* */
+        static const char *prefixes[] = { "?", "#", "$", "%" };
+        static const int types[] ={ QSP_TYPE_UNDEF, QSP_TYPE_NUM, QSP_TYPE_STR, QSP_TYPE_TUPLE };
+        size_t i;
+        for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]) && strcmp(rest, prefixes[i]); ++i);
+        if (i < sizeof(prefixes) / sizeof(prefixes[0]))
+            resType = types[i];
+        else if (!parseInteger(rest, &resType, 0))
+            rest = 0;
+        else if (resType < -128 || resType > 127)
+            rest = 0;
+        if (rest) rest = "";
+    }
+    if (!rest || !*name || *rest)
+    {
+        fail(isStatement ? "expected '@host-stat [!] NAME MIN MAX'" : "expected '@host-func [!] NAME MIN MAX [TYPE]'");
+        free(name);
+        return;
+    }
+    T.HostFuncs = xrealloc(T.HostFuncs, (T.HostFuncsCount + 1) * sizeof(HostFunc));
+    func = T.HostFuncs + T.HostFuncsCount;
+    memset(func, 0, sizeof(HostFunc));
+    func->Name = name;
+    func->IsStatement = isStatement;
+    func->IsDb = (!strcmp(name, "qsp.db.get") || !strcmp(name, "qsp.db.set") || !strcmp(name, "qsp.db.del"));
+    qName = toQsp(name);
+    if (isStatement)
+        isOk = QSPRegisterStatement(QSPStringFromC(qName), minArgs, maxArgs,
+            cbHostStat, (void *)(intptr_t)T.HostFuncsCount);
+    else
+        isOk = QSPRegisterFunction(QSPStringFromC(qName), minArgs, maxArgs, (QSP_TINYINT)resType,
+            cbHostFunc, (void *)(intptr_t)T.HostFuncsCount);
+    free(qName);
+    func->IsRegistered = isOk;
+    ++T.HostFuncsCount;
+    if (isOk == isRefusal)
+        fail("registration of %s: expected %s", name, isRefusal ? "a refusal" : "a success");
+}
+
+/* @host-profile [!] NAME VERSION */
+static void registerHostProfile(const char *arg)
+{
+    const char *version;
+    int isRefusal, isOk;
+    char *name = takeRegisteredName(arg, &isRefusal, &version);
+    QSP_CHAR *qName, *qVersion;
+    if (!*name)
+    {
+        fail("expected '@host-profile [!] NAME VERSION'");
+        free(name);
+        return;
+    }
+    qName = toQsp(name);
+    qVersion = toQsp(version);
+    isOk = QSPRegisterProfile(QSPStringFromC(qName), QSPStringFromC(qVersion));
+    free(qName);
+    free(qVersion);
+    if (isOk == isRefusal)
+        fail("registration of profile %s: expected %s", name, isRefusal ? "a refusal" : "a success");
+    free(name);
+}
+
+/* @reply host NAME REPLY */
+static void addHostReply(const char *arg)
+{
+    const char *reply;
+    char *name = takeWord(arg, &reply);
+    int i;
+    for (i = 0; i < T.HostFuncsCount; ++i)
+    {
+        HostFunc *func = T.HostFuncs + i;
+        if (func->IsRegistered && !strcmp(func->Name, name))
+        {
+            func->Replies = xrealloc(func->Replies, (func->RepliesCount + 1) * sizeof(char *));
+            func->Replies[func->RepliesCount++] = xstrdup(reply);
+            free(name);
+            return;
+        }
+    }
+    fail("'@reply host %s': no such registered function", name);
+    free(name);
+}
+
+static void freeHostFuncs(void)
+{
+    int i;
+    for (i = 0; i < T.HostFuncsCount; ++i)
+    {
+        free(T.HostFuncs[i].Name);
+        freeStrings(&T.HostFuncs[i].Replies, &T.HostFuncs[i].RepliesCount);
+    }
+    free(T.HostFuncs);
+    T.HostFuncs = 0;
+    T.HostFuncsCount = 0;
+}
+
 /* Runs an API call that executes code */
 static void runCall(const char *name, const char *arg)
 {
@@ -2104,8 +2490,29 @@ static void runCommand(const char *line, char **block, int blockCount)
             else
                 T.IsPlayReplies[T.IsPlayRepliesCount++] = n;
         }
+        else if ((value = command(arg, "host")))
+            addHostReply(value);
         else
             fail("unknown reply '%s'", arg);
+    }
+    /* Host functions */
+    else if ((arg = command(line, "@host-func")))
+        registerHostFunc(arg, 0);
+    else if ((arg = command(line, "@host-stat")))
+        registerHostFunc(arg, 1);
+    else if ((arg = command(line, "@host-profile")))
+        registerHostProfile(arg);
+    else if ((arg = command(line, "@host-db")))
+    {
+        if (*arg)
+            fail("'@host-db' takes no argument");
+        else
+        {
+            registerHostFunc("qsp.db.get 1 1", 0);
+            registerHostFunc("qsp.db.set 2 2", 1);
+            registerHostFunc("qsp.db.del 1 1", 1);
+            registerHostProfile("qsp.db 1.0.0");
+        }
     }
     else if ((arg = command(line, "@clock")))
     {
@@ -2124,6 +2531,7 @@ static void runCommand(const char *line, char **block, int blockCount)
         {
             checkNoPendingError();
             initEngine((unsigned int)seed);
+            freeHostFuncs(); /* the new engine has no host functions */
             T.IsGameLoaded = 0; /* the new engine loads the game again, the state of the old one is lost */
         }
     }
@@ -2329,6 +2737,21 @@ static void runCommand(const char *line, char **block, int blockCount)
         expectVersion(arg);
     else if ((arg = command(line, "@expect-error-desc")))
         expectErrorDesc(arg);
+    else if ((arg = command(line, "@expect-last-error-desc")))
+        expectText("last error description", QSPGetLastErrorData().ErrorDesc, arg);
+    else if ((arg = command(line, "@expect-same-saves")))
+    {
+        const char *rest;
+        char *first = takeWord(arg, &rest);
+        SaveSlot *slot1 = findSave(first, 0), *slot2 = findSave(rest, 0);
+        if (!*first || !*rest)
+            fail("expected '@expect-same-saves NAME1 NAME2'");
+        else if (!slot1 || !slot1->Data || !slot2 || !slot2->Data)
+            fail("'@expect-same-saves %s': no such save", arg);
+        else if (slot1->Size != slot2->Size || memcmp(slot1->Data, slot2->Data, (size_t)slot1->Size))
+            fail("saves %s and %s differ", first, rest);
+        free(first);
+    }
     else if ((arg = command(line, "@expect-size")))
         expectSize(arg);
     else if ((arg = command(line, "@expect-index")))
